@@ -2,123 +2,154 @@
 <html lang="zh-TW">
 <head>
     <meta charset="UTF-8">
-    <title>AI 空中畫家 </title>
+    <title>AI 空中畫家 - 穩定版</title>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands"></script>
     <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.4.0/p5.js"></script>
     <script src="https://unpkg.com/ml5@0.12.2/dist/ml5.min.js"></script>
     <style>
-        body { margin: 0; background: #000; overflow: hidden; color: white; font-family: sans-serif; }
-        #input_video { position: absolute; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); opacity: 0.3; z-index: 1; }
-        .ui { position: absolute; top: 20px; left: 20px; z-index: 10; background: rgba(0,0,0,0.8); padding: 20px; border-radius: 15px; border: 2px solid #00ffcc; pointer-events: none; }
-        #ai-result { font-size: 40px; color: #ffcc00; font-weight: bold; display: block; margin-top: 10px; }
-        .debug-info { font-size: 12px; color: #888; margin-top: 5px; }
+        body { margin: 0; padding: 0; background: #000; overflow: hidden; font-family: sans-serif; }
+        #input_video { 
+            position: absolute; width: 100vw; height: 100vh; 
+            object-fit: cover; transform: scaleX(-1); opacity: 0.3; z-index: 1;
+        }
+        canvas { 
+            position: absolute !important; top: 0; left: 0; 
+            z-index: 100 !important; pointer-events: none; 
+        }
+        .ui-panel {
+            position: absolute; top: 20px; left: 20px; z-index: 200;
+            background: rgba(0, 255, 204, 0.1); backdrop-filter: blur(10px);
+            padding: 20px; border-radius: 15px; border: 1px solid #00ffcc;
+            color: white; width: 250px;
+        }
+        #res { font-size: 36px; color: #00ffcc; font-weight: bold; display: block; }
+        .hint { font-size: 12px; color: #aaa; margin-top: 10px; }
+        button { 
+            position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%);
+            z-index: 200; padding: 12px 40px; background: #ff4757; color: white;
+            border: none; border-radius: 30px; cursor: pointer; pointer-events: auto;
+        }
     </style>
 </head>
 <body>
     <video id="input_video"></video>
-    <div class="ui">
-        狀態: <span id="status">模型載入中...</span>
-        <span id="ai-result">等待畫作...</span>
-        <div class="debug-info" id="debug">偵測資訊: 準備中</div>
+    <div class="ui-panel">
+        狀態: <span id="st">載入中...</span>
+        <hr>
+        AI 猜測: <span id="res">等待中...</span>
+        <div class="hint">操作：伸出食指繪圖 / 握拳清屏</div>
     </div>
+    <button onclick="clearAll()">清空畫布</button>
 
 <script>
-    let classifier, handLandmarks, pg, isDrawing = false;
-    let prevX, prevY;
-    const videoElement = document.getElementById('input_video');
+    let classifier, hands, camera, pg;
+    let handResults = null;
+    let isDrawing = false;
+    let lastX = 0, lastY = 0;
 
-    // 1. 初始化 AI 模型 (指定版本以確保穩定性)
+    // 1. 預載 AI 模型
     function preload() {
-        console.log("開始載入 DoodleNet...");
-        classifier = ml5.imageClassifier('DoodleNet', modelReady);
+        classifier = ml5.imageClassifier('DoodleNet', () => {
+            document.getElementById('st').innerText = "✅ 已就緒";
+        });
     }
 
-    function modelReady() {
-        console.log("DoodleNet 載入成功!");
-        document.getElementById('status').innerText = "✅ AI 已就緒";
+    // 2. 初始化 MediaPipe
+    function initMediaPipe() {
+        hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        hands.onResults(results => { handResults = results.multiHandLandmarks; });
+
+        const videoElement = document.getElementById('input_video');
+        camera = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 640, height: 480
+        });
+        camera.start();
     }
 
-    // 2. MediaPipe 設定
-    const hands = new Hands({
-        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
-    });
-    hands.setOptions({ maxNumHands: 1, minDetectionConfidence: 0.6 });
-    hands.onResults(results => { handLandmarks = results.multiHandLandmarks; });
-
-    const camera = new Camera(videoElement, {
-        onFrame: async () => { await hands.send({image: videoElement}); },
-        width: 640, height: 480
-    });
-    camera.start();
-
-    // 3. p5.js 核心
+    // 3. p5.js 渲染與繪圖邏輯
     function setup() {
-        createCanvas(windowWidth, windowHeight).parent(document.body);
+        let cnv = createCanvas(windowWidth, windowHeight);
+        cnv.style('z-index', '100');
+        
         pg = createGraphics(windowWidth, windowHeight);
-        pg.stroke(255); // 白色畫筆
-        pg.strokeWeight(15);
+        pg.stroke(255);
+        pg.strokeWeight(12);
+        
+        initMediaPipe();
     }
 
     function draw() {
-        clear();
-        if (handLandmarks && handLandmarks.length > 0) {
-            let finger = handLandmarks[0][8];
-            let x = (1 - finger.x) * width;
-            let y = finger.y * height;
+        clear(); // 保持背景透明
+        
+        if (handResults && handResults.length > 0) {
+            let landmarks = handResults[0];
+            let tip = landmarks[8]; // 食指尖
+            let base = landmarks[6]; // 食指節
+            
+            let x = (1 - tip.x) * width;
+            let y = tip.y * height;
 
-            // 判斷食指高度
-            if (finger.y < handLandmarks[0][6].y) {
+            // 只要指尖高於關節就畫
+            if (tip.y < base.y) {
                 if (isDrawing) {
-                    pg.line(prevX, prevY, x, y);
-                    // 只要在畫圖，每 10 格畫面就辨識一次
-                    if (frameCount % 10 === 0) classifyDrawing();
+                    pg.line(lastX, lastY, x, y);
+                    if (frameCount % 15 === 0) runAI();
                 }
-                prevX = x; prevY = y;
+                lastX = x;
+                lastY = y;
                 isDrawing = true;
+                
+                // 指點
                 fill(0, 255, 204); noStroke(); ellipse(x, y, 15, 15);
             } else {
                 isDrawing = false;
             }
+
+            // 握拳偵測 (食指尖低於手掌中心)
+            if (tip.y > landmarks[9].y && landmarks[12].y > landmarks[9].y) {
+                clearAll();
+            }
         }
+        
         image(pg, 0, 0);
     }
 
-    // 4. 強化版辨識函式
-    function classifyDrawing() {
-        // 檢查 classifier 是否存在且準備好
+    function runAI() {
         if (!classifier) return;
-
         classifier.classify(pg, (err, results) => {
-            if (err) {
-                console.error("AI 辨識錯誤:", err);
-                return;
-            }
-            
-            if (results && results.length > 0) {
-                let topResult = results[0];
-                let label = topResult.label.replace('_', ' ');
-                let confidence = Math.round(topResult.confidence * 100);
-                
-                // 更新 UI
-                document.getElementById('ai-result').innerText = translate(label);
-                document.getElementById('debug').innerText = `信心度: ${confidence}% | 原文: ${label}`;
+            if (!err && results) {
+                let label = results[0].label;
+                document.getElementById('res').innerText = translate(label);
             }
         });
     }
 
-    function translate(label) {
-        const dict = {
-            'cat': '貓', 'dog': '狗', 'apple': '蘋果', 'banana': '香蕉', 'house': '房子',
-            'car': '汽車', 'tree': '樹木', 'sun': '太陽', 'moon': '月亮', 'star': '星星',
-            'eye': '眼睛', 'mountain': '山', 'umbrella': '雨傘', 'flower': '花朵',
-            'clock': '時鐘', 'bird': '鳥', 'fish': '魚', 'bridge': '橋'
-        };
-        return dict[label] || label;
+    function clearAll() {
+        pg.clear();
+        document.getElementById('res').innerText = "等待中...";
     }
 
-    function resetCanvas() { pg.clear(); }
-    function windowResized() { resizeCanvas(windowWidth, windowHeight); }
+    function translate(en) {
+        const d = {
+            'apple':'蘋果','banana':'香蕉','cat':'貓','dog':'狗','fish':'魚',
+            'house':'房子','mountain':'山','star':'星星','sun':'太陽','tree':'樹'
+        };
+        return d[en.replace('_',' ')] || en;
+    }
+
+    function windowResized() {
+        resizeCanvas(windowWidth, windowHeight);
+    }
 </script>
 </body>
 </html>

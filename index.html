@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI 實時空中猜謎 - DoodleNet 版</title>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.4.0/p5.js"></script>
+    <script src="https://unpkg.com/ml5@latest/dist/ml5.min.js"></script>
+
+    <style>
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: #000;
+        font-family: 'Segoe UI', sans-serif;
+      }
+      #canvas-container {
+        position: relative;
+        width: 100vw;
+        height: 100vh;
+      }
+      video {
+        transform: scaleX(-1);
+        position: absolute;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        opacity: 0.4;
+      }
+      canvas.p5Canvas {
+        position: absolute;
+        top: 0;
+        left: 0;
+        z-index: 5;
+      }
+
+      .ui-overlay {
+        position: absolute;
+        top: 20px;
+        width: 100%;
+        display: flex;
+        justify-content: space-between;
+        padding: 0 30px;
+        box-sizing: border-box;
+        z-index: 10;
+      }
+      .status-card {
+        background: rgba(255, 255, 255, 0.1);
+        backdrop-filter: blur(10px);
+        padding: 15px 25px;
+        border-radius: 15px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        color: white;
+        min-width: 200px;
+      }
+      .guess-text {
+        font-size: 24px;
+        font-weight: bold;
+        color: #00ffcc;
+        display: block;
+        margin-top: 5px;
+      }
+      .controls {
+        position: absolute;
+        bottom: 30px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 10;
+      }
+      button {
+        padding: 12px 25px;
+        border-radius: 30px;
+        border: none;
+        background: #ff4757;
+        color: white;
+        font-weight: bold;
+        cursor: pointer;
+        transition: 0.3s;
+      }
+      button:hover {
+        background: #ff6b81;
+        transform: scale(1.05);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="canvas-container">
+      <video id="input_video"></video>
+
+      <div class="ui-overlay">
+        <div class="status-card">
+          狀態: <span id="label-status">模型載入中...</span>
+        </div>
+        <div class="status-card" style="text-align: right">
+          AI 覺得這是: <span id="ai-guess" class="guess-text">...</span>
+          <div id="confidence" style="font-size: 12px; color: #aaa">
+            信心度: 0%
+          </div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button onclick="clearCanvas()">清空畫布 (或握拳)</button>
+      </div>
+    </div>
+
+    <script>
+      let classifier; // DoodleNet 模型
+      let handLandmarks = null;
+      let pg; // p5 繪圖層
+      let isDrawing = false;
+      let prevX = 0,
+        prevY = 0;
+      const videoElement = document.getElementById('input_video');
+
+      // --- 1. 初始化 AI 模型 (DoodleNet) ---
+      function preload() {
+        classifier = ml5.imageClassifier('DoodleNet', () => {
+          document.getElementById('label-status').innerText = '模型就緒！';
+        });
+      }
+
+      // --- 2. MediaPipe 手勢偵測 ---
+      const hands = new Hands({
+        locateFile: (file) =>
+          `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
+      });
+
+      hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.7,
+      });
+      hands.onResults((results) => {
+        handLandmarks = results.multiHandLandmarks;
+      });
+
+      const camera = new Camera(videoElement, {
+        onFrame: async () => {
+          await hands.send({ image: videoElement });
+        },
+        width: 640,
+        height: 480,
+      });
+      camera.start();
+
+      // --- 3. p5.js 渲染與邏輯 ---
+      function setup() {
+        let cnv = createCanvas(windowWidth, windowHeight);
+        cnv.parent('canvas-container');
+        pg = createGraphics(windowWidth, windowHeight);
+        pg.strokeWeight(10);
+        pg.stroke(255); // DoodleNet 對黑底白線或白底黑線效果最好
+      }
+
+      function draw() {
+        clear();
+
+        if (handLandmarks && handLandmarks.length > 0) {
+          const hand = handLandmarks[0];
+          let x = (1 - hand[8].x) * width;
+          let y = hand[8].y * height;
+
+          // 偵測食指伸直 (Landmark 8 比 6 高)
+          if (hand[8].y < hand[6].y) {
+            if (isDrawing) {
+              pg.line(prevX, prevY, x, y);
+            }
+            prevX = x;
+            prevY = y;
+            isDrawing = true;
+
+            // 畫出指尖引導點
+            fill(0, 255, 204);
+            noStroke();
+            ellipse(x, y, 12, 12);
+          } else {
+            isDrawing = false;
+          }
+
+          // 握拳清除 (指尖低於掌心)
+          if (hand[8].y > hand[5].y && hand[12].y > hand[9].y) clearCanvas();
+        }
+
+        image(pg, 0, 0);
+
+        // 只有在畫圖停止或每隔 30 幀辨識一次，節省效能
+        if (frameCount % 30 === 0 && isDrawing) {
+          classifyDrawing();
+        }
+      }
+
+      // --- 4. 核心辨識功能 ---
+      function classifyDrawing() {
+        // DoodleNet 會檢查 pg 畫布內容
+        classifier.classify(pg, (err, results) => {
+          if (err) return;
+
+          const guess = results[0].label;
+          const conf = nf(results[0].confidence * 100, 0, 1);
+
+          document.getElementById('ai-guess').innerText =
+            translateToZHTW(guess);
+          document.getElementById('confidence').innerText = `信心度: ${conf}%`;
+        });
+      }
+
+      function clearCanvas() {
+        pg.clear();
+        document.getElementById('ai-guess').innerText = '...';
+      }
+
+      function windowResized() {
+        resizeCanvas(windowWidth, windowHeight);
+      }
+
+      // 簡單的英翻中對照表 (DoodleNet 原生回傳英文)
+      function translateToZHTW(label) {
+        const dict = {
+          cat: '貓',
+          dog: '狗',
+          apple: '蘋果',
+          banana: '香蕉',
+          house: '房子',
+          car: '車子',
+          sun: '太陽',
+          moon: '月亮',
+          tree: '樹',
+          umbrella: '雨傘',
+          eye: '眼睛',
+          star: '星星',
+        };
+        return dict[label] || label;
+      }
+    </script>
+  </body>
+</html>

@@ -74,38 +74,54 @@
     }
 
     function draw() {
-        clear();
-        if (handResults && handResults.length > 0) {
-            let pts = handResults[0];
-            let x = (1 - pts[8].x) * width;
-            let y = pts[8].y * height;
+    clear(); // 清除 p5 底層，確保畫面乾淨
+    
+    if (handResults && handResults.length > 0) {
+        let pts = handResults[0];
+        
+        // 1. 座標轉換 (增加鏡像處理與縮放)
+        let x = (1 - pts[8].x) * width;
+        let y = pts[8].y * height;
 
-            // 1. 清除判定 (掌心向上 + 握拳)
-            if (pts[8].y > pts[9].y && pts[12].y > pts[9].y) {
-                clearAll();
-                isDrawing = false;
-            } 
-            // 2. 繪圖判定 (食指伸出)
-            else if (pts[8].y < pts[6].y) {
-                if (isDrawing) {
-                    pg.line(lastX, lastY, x, y);
-                    // 記錄軌跡點數據 (RNN 基礎)
-                    trace.push({x: x, y: y, t: millis()});
-                    if (frameCount % 10 === 0) runSmartAI();
-                }
-                lastX = x; lastY = y;
-                isDrawing = true;
+        // 2. 顯示偵測點 (除錯用：如果你看到綠點在動，代表 MediaPipe 正常)
+        noStroke();
+        fill(0, 255, 204);
+        ellipse(x, y, 15, 15);
+
+        // 3. 繪圖判定邏輯 (放寬標準)
+        // 只要「食指尖 (8)」高於「食指根部 (5)」，就判定為繪圖
+        const isPointing = pts[8].y < pts[5].y;
+        
+        // 4. 清除判定邏輯 (握拳)
+        // 如果「中指尖 (12)」也低於「中指根部 (9)」，則判定為握拳
+        const isFist = pts[8].y > pts[5].y && pts[12].y > pts[9].y;
+
+        if (isFist) {
+            clearAll();
+            isDrawing = false;
+        } else if (isPointing) {
+            if (isDrawing) {
+                // 確保 pg 層有顏色與粗細
+                pg.stroke(255); 
+                pg.strokeWeight(20); 
+                pg.line(lastX, lastY, x, y);
                 
-                // 視覺回饋：動態游標
-                noStroke();
-                fill(0, 255, 204, 200);
-                ellipse(x, y, 20, 20);
-            } else {
-                isDrawing = false;
+                // 記錄軌跡
+                trace.push({x: x, y: y});
+                if (frameCount % 10 === 0) runSmartAI();
             }
+            // 更新最後座標
+            lastX = x;
+            lastY = y;
+            isDrawing = true;
+        } else {
+            isDrawing = false;
         }
-        image(pg, 0, 0);
     }
+    
+    // 關鍵：將 pg 繪圖層渲染出來
+    image(pg, 0, 0);
+}
 
     function runSmartAI() {
         if (!classifier || trace.length < 5) return;
